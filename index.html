@@ -28,7 +28,8 @@ async function send(write,name,data,mtu){
   let r=await reply(0xB0,30000);if(r[3]!==0)throw Error('cabeçalho recusado, código '+r[3]);
   const n=Math.ceil(data.length/4096);
   for(let i=0;i<n;i++){for(const p of packets(data,i,mtu))await write(p);
-    do{r=await reply(0xB1,20000)}while(r[1]*256+r[2]!==i);
+    try{do{r=await reply(0xB1,20000)}while(r[3]!==3&&r[1]*256+r[2]!==i)}
+    catch(e){if(i===n-1)return log('Arquivo todo enviado, mas sem a confirmação final. Confira o relógio.');throw e}
     $('p').value=(i+1)*100/n;
     if(r[3]===3)return log('Relógio confirmou: envio concluído.');
     if(r[3]!==0)throw Error('bloco '+i+' recusado, código '+r[3])}
@@ -40,7 +41,9 @@ $('b').onclick=async()=>{let dev;$('log').textContent='';$('b').disabled=true;de
     if(!navigator.bluetooth)throw Error('navegador sem Web Bluetooth');
     dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'X9'}],optionalServices:[U('11')]});
     dev.addEventListener('gattserverdisconnected',()=>dead=true);
-    const s=await(await dev.gatt.connect()).getPrimaryService(U('11'));
+    let s;for(let t=1;;t++){try{s=await(await dev.gatt.connect()).getPrimaryService(U('11'));break}
+      catch(e){log('Tentativa '+t+' falhou: '+e.message);if(t===5)throw e;dev.gatt.disconnect();await new Promise(r=>setTimeout(r,1500))}}
+    dead=false;
     const w=await s.getCharacteristic(U('12')),nt=await s.getCharacteristic(U('13'));
     await nt.startNotifications();nt.addEventListener('characteristicvaluechanged',e=>onData(new Uint8Array(e.target.value.buffer)));
     log('Conectado. Enviando '+file.name+' ('+data.length+' bytes)');
