@@ -1,0 +1,50 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Teste de watchface X9</title>
+<style>body{font:16px sans-serif;max-width:32rem;margin:auto;padding:1rem}input,select,button{font:inherit;margin:.4rem 0;width:100%;padding:.5rem}pre{white-space:pre-wrap;word-break:break-all;font-size:12px}</style></head><body>
+<h3>Teste de watchface (experimental)</h3>
+<input type="file" id="f" accept=".bin">
+<label>Tamanho do pacote<select id="m"><option value="244">244</option><option value="182">182</option><option value="20">20 (muito lento)</option></select></label>
+<button id="b">Conectar e enviar</button><progress id="p" max="100" value="0" style="width:100%"></progress><pre id="log"></pre>
+<script>
+const $=i=>document.getElementById(i), log=t=>$('log').textContent+=t+'\n';
+const U=n=>`6e4000${n}-b5a3-f393-e0a9-e50e24dcca9e`;
+const hex=a=>[...a].map(x=>x.toString(16).padStart(2,'0')).join(' ');
+function crc(d){let c=0xFFFF;for(const b of d){c^=b;for(let i=0;i<8;i++)c=c&1?(c>>>1)^0xA001:c>>>1}return c}
+const be=(v,n)=>Array.from({length:n},(_,i)=>(v>>>8*(n-1-i))&255);
+function head(name,data){const e=new TextEncoder(),nm=e.encode(name),ty=e.encode('watchface');
+  const h=[0,nm.length,...nm,ty.length,...ty,...be(data.length,4),...be(crc(data),2)];
+  return new Uint8Array([0xA0,0,0,0,0,...be(h.length,2),...be(crc(h),2),...h])}
+function packets(data,i,mtu){const blk=data.subarray(i*4096,(i+1)*4096),size=mtu-9,out=[];
+  for(let k=0;k*size<blk.length;k++){const extra=k?[]:[...be(blk.length,2),...be(crc(blk),2)];
+    out.push(new Uint8Array([0xA1,...be(i,2),...be(k,2),...extra,...blk.subarray(k*size,(k+1)*size)]))}
+  return out}
+let inbox=[],wake=null,dead=false;
+function onData(v){log('← '+hex(v));if(v[0]===0xB0||v[0]===0xB1){inbox.push(v);wake&&wake()}}
+async function reply(code,ms){const end=Date.now()+ms;
+  for(;;){const i=inbox.findIndex(v=>v[0]===code);if(i>=0)return inbox.splice(i,1)[0];
+    if(dead)throw Error('relógio desconectou');if(Date.now()>end)throw Error('sem resposta do relógio');
+    await new Promise(r=>{wake=r;setTimeout(r,500)})}}
+async function send(write,name,data,mtu){
+  inbox=[];await write(head(name,data));
+  let r=await reply(0xB0,30000);if(r[3]!==0)throw Error('cabeçalho recusado, código '+r[3]);
+  const n=Math.ceil(data.length/4096);
+  for(let i=0;i<n;i++){for(const p of packets(data,i,mtu))await write(p);
+    do{r=await reply(0xB1,20000)}while(r[1]*256+r[2]!==i);
+    $('p').value=(i+1)*100/n;
+    if(r[3]===3)return log('Relógio confirmou: envio concluído.');
+    if(r[3]!==0)throw Error('bloco '+i+' recusado, código '+r[3])}
+  log('Todos os blocos enviados; confira o relógio.')}
+$('b').onclick=async()=>{let dev;$('log').textContent='';$('b').disabled=true;dead=false;$('p').value=0;
+  try{const file=$('f').files[0];if(!file)throw Error('escolha um arquivo .bin');
+    const data=new Uint8Array(await file.arrayBuffer());
+    if(data[0]!==0x57||data[1]!==0x46||data[0x2a]!==240||data[0x2b]!==0||data[0x2c]!==0x28||data[0x2d]!==1)throw Error('não é uma face WF 240x296; nada foi enviado');
+    if(!navigator.bluetooth)throw Error('navegador sem Web Bluetooth');
+    dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'X9'}],optionalServices:[U('11')]});
+    dev.addEventListener('gattserverdisconnected',()=>dead=true);
+    const s=await(await dev.gatt.connect()).getPrimaryService(U('11'));
+    const w=await s.getCharacteristic(U('12')),nt=await s.getCharacteristic(U('13'));
+    await nt.startNotifications();nt.addEventListener('characteristicvaluechanged',e=>onData(new Uint8Array(e.target.value.buffer)));
+    log('Conectado. Enviando '+file.name+' ('+data.length+' bytes)');
+    await send(async p=>{await w.writeValueWithoutResponse(p);await new Promise(r=>setTimeout(r,20))},file.name,data,+$('m').value);
+  }catch(e){log('ERRO: '+e.message)}
+  finally{if(dev&&dev.gatt.connected)setTimeout(()=>dev.gatt.disconnect(),3000);$('b').disabled=false}};
+</script></body></html>
